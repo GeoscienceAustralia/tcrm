@@ -436,7 +436,9 @@ class HollandWindProfile(WindProfileModel):
             delta = (self.rMax / R) ** beta
             edelta = np.exp(-delta)
 
-            Z = np.abs(self.f) + \
+            # V/r and dV/dr each contribute -|f|/2 outside the core.
+            # Apply the hemisphere sign to the complete expression below.
+            Z = -np.abs(self.f) + \
                 (beta**2 * self.dP * (delta**2) * edelta /
                  (2 * self.rho * R) - beta**2 * self.dP * delta * edelta /
                  (2 * self.rho * R) + R * self.f**2 / 4) / \

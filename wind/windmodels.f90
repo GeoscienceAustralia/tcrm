@@ -40,7 +40,7 @@ subroutine fkerpert(R, lam, f, rMax, Vm, thetaFm, vFm, d2Vm, dVm, dP, beta, rho,
 
    b = 1.0
    K = 50.0
-   Cd = 0.002
+   Cd = 0.002d0
    j = cmplx(0.0, 1.0, 8)
 
    aa = (d2Vm / 2 - (dVm - Vm / rMax) / rMax) / rMax
@@ -71,7 +71,8 @@ subroutine fkerpert(R, lam, f, rMax, Vm, thetaFm, vFm, d2Vm, dVm, dP, beta, rho,
          V = (R(i) * (R(i) * (R(i) * aa + bb) + cc))
       else
          V = sqrt((dP * beta / rho) * delta * edelta + (R(i) * f / 2.) ** 2) - R(i) * abs(f) / 2.
-         Z = abs(f) + &
+         ! V/R and dV/dR each contribute -abs(f)/2.
+         Z = -abs(f) + &
             (beta**2 * dP * (delta**2) * edelta / &
              (2 * rho * R(i)) - beta**2 * dP * delta * edelta / &
              (2 * rho * R(i)) + R(i) * f**2 / 4) / &
@@ -81,7 +82,8 @@ subroutine fkerpert(R, lam, f, rMax, Vm, thetaFm, vFm, d2Vm, dVm, dP, beta, rho,
                      rho + (R(i) * f / 2)**2)) / R(i)
       end if
       V = sign(V, f)
-      Z = sign(Z, f)
+      ! Relative vorticity can change sign in the outer vortex.
+      Z = Z * sign(1.d0, f)
 
       if (R(i) > 2 * rMax) then
          Vt  = Umod * exp(-((R(i) / (2.*rMax)) - 1.) ** 2.)
@@ -198,7 +200,8 @@ subroutine fhollandvort(Z, R, d2Vm, dVm, rMax, vMax, beta, dP, rho, f, n)
       if (icore) then
          Z(i) = R(i) * (R(i) * 4 * aa + 3 * bb) + 2 * cc
       else
-         Z(i) = abs(f) + &
+         ! V/R and dV/dR each contribute -abs(f)/2.
+         Z(i) = -abs(f) + &
             (beta**2 * dP * (delta**2) * edelta / &
              (2 * rho * R(i)) - beta**2 * dP * delta * edelta / &
              (2 * rho * R(i)) + R(i) * f**2 / 4) / &
@@ -208,7 +211,8 @@ subroutine fhollandvort(Z, R, d2Vm, dVm, rMax, vMax, beta, dP, rho, f, n)
                      rho + (R(i) * f / 2)**2)) / R(i)
       end if
 
-      Z(i) = sign(Z(i), f)
+      ! Relative vorticity can change sign in the outer vortex.
+      Z(i) = Z(i) * sign(1.d0, f)
    end do
    !$OMP END PARALLEL DO
 
