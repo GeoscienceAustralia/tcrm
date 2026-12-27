@@ -281,13 +281,9 @@ class JelesnianskiWindProfile(WindProfileModel):
         :rtype: :class:`numpy.ndarray`
 
         """
-        rr = R * 1000.
-        Z = (np.sign(self.f) * 2 * self.vMax *
-             self.rMax / (self.rMax ** 2 + rr ** 2) +
-             np.sign(self.f) * 2 * self.vMax *
-             self.rMax * (self.rMax ** 2 - rr ** 2) /
-             (self.rMax ** 2 + rr ** 2) ** 2)
-        return Z
+        # R and rMax are both in metres.
+        return (np.sign(self.f) * 4 * self.vMax / self.rMax /
+                (1 + (R / self.rMax) ** 2) ** 2)
 
 
 class HollandWindProfile(WindProfileModel):
@@ -545,13 +541,12 @@ class RankineWindProfile(WindProfileModel):
         :rtype: :class:`numpy.ndarray`
 
         """
-        V = self.velocity(R)
-        Z = V/R - self.alpha * self.vMax * self.rMax / (R**(self.alpha + 1))
-        icore = np.where(R <= self.rMax)
-        Z[icore] = np.sign(self.f) * ((self.vMax * (R[icore] /
-                                      self.rMax) + self.vMax / self.rMax))
-
-        return Z
+        # V is linear inside and proportional to R**(-alpha) outside.
+        # At the kink use the inner branch, as velocity() does.
+        r = np.maximum(R, self.rMax)
+        outer = (1 - self.alpha) * (self.rMax / r) ** self.alpha / r
+        return np.sign(self.f) * self.vMax * np.where(
+            R <= self.rMax, 2. / self.rMax, outer)
 
 
 class SchloemerWindProfile(HollandWindProfile):
@@ -590,11 +585,10 @@ class DoubleHollandWindProfile(WindProfileModel):
     :param float lon: Longitude of TC centre.
     :param float eP: environmental pressure (hPa).
     :param float cP: centrral pressure of the TC (hPa).
-    :param float rMax: Radius to maximum wind (km).
+    :param float rMax: Radius to maximum wind (m).
     :param float beta1: |beta| parameter for the primary vortex.
     :param float beta2: |beta| parameter for the secondary vortex.
-    :param float rmax2: Optional. Radius to the secondary wind
-                        maximum (default=250 km).
+    :param float rMax2: Radius to the secondary wind maximum (m).
     :param windSpeedModel: A maximum wind speed model to apply.
     :type  windSpeedModel: :class:`windmodels.WindSpeedModel` instance.
 
@@ -605,7 +599,7 @@ class DoubleHollandWindProfile(WindProfileModel):
         WindProfileModel.__init__(self, lat, lon, eP, cP, rMax,
                                   windSpeedModel)
 
-        # Scale dp2 if dP is less than 800 Pa
+        # Scale dp2 if dP is less than 1500 Pa
 
         if self.dP < 1500.:
             self.dp2 = ((self.dP / 1500.) * (800. + (self.dP - 800.) /
@@ -615,7 +609,6 @@ class DoubleHollandWindProfile(WindProfileModel):
 
         self.dp1 = self.dP - self.dp2
 
-        self.beta = beta1
         self.beta1 = beta1
         self.beta2 = beta2
         self.rMax2 = rMax2
@@ -623,6 +616,7 @@ class DoubleHollandWindProfile(WindProfileModel):
         if self.beta1 is None:
             self.beta1 = 7.3 - self.cP / 16000.
 
+        self.beta = self.beta1
         if self.beta2 is None:
             self.beta2 = 7.2 - self.cP / 16000.
 
@@ -678,117 +672,50 @@ class DoubleHollandWindProfile(WindProfileModel):
 
         return d2Vm
 
+    def _gradient(self, R):
+        """Return the square root in the outer wind law and its two terms."""
+        mu = (self.rMax / R) ** self.beta1
+        nu = (self.rMax2 / R) ** self.beta2
+        g1 = self.beta1 * self.dp1 / self.rho * mu * np.exp(-mu)
+        g2 = self.beta2 * self.dp2 / self.rho * nu * np.exp(-nu)
+        return np.sqrt(g1 + g2 + (R * self.f / 2.) ** 2), mu, nu, g1, g2
+
+    def _core_coefficients(self):
+        """Match the cubic to the outer wind at rMax, independent of the grid."""
+        r = self.rMax
+        speed = abs(np.sign(self.f) * self._gradient(r)[0] - r * abs(self.f) / 2.)
+        d2 = self.secondDerivative()
+        a = (d2 / 2. + speed / r ** 2) / r
+        b = (d2 - 6 * a * r) / 2.
+        c = -3 * a * r ** 2 - 2 * b * r
+        return a, b, c
+
     def velocity(self, R):
-        """
-        Calculate velocity as a function of radial distance.
-        Represents the velocity of teh gradient level vortex.
-
-        :param R: :class:`numpy.ndarray` of distance of grid from
-                  the TC centre.
-
-        :returns: Array of gradient level wind speed.
-        :rtype: :class:`numpy.ndarray`
-
-        """
-        rMax = self.rMax
-        rMax2 = self.rMax2
-
-        # Scale dp2 if dP is less than 800 Pa
-
+        """Signed gradient wind (m/s) at radii R in metres."""
+        r = np.where(R == 0, self.rMax, R)
+        speed = np.sign(self.f) * self._gradient(r)[0] - r * abs(self.f) / 2.
         if self.dP < 1500.:
-            dp2 = (self.dP / 1500.) * (800. + (self.dP - 800.) / 2000.)
-        else:
-            dp2 = 800. + (self.dP - 800.) / 2000.
+            return np.where(R == 0, 0., speed)
 
-        dp1 = self.dP - dp2
-
-        # The two gradient wind components
-
-        mu = (rMax / R) ** self.beta1
-        nu = (rMax2 / R) ** self.beta2
-        emu = np.exp(-mu)
-        enu = np.exp(-nu)
-
-        gradientV1 = (self.beta1 * dp1 / self.rho) * mu * emu
-        gradientV2 = (self.beta2 * dp2 / self.rho) * nu * enu
-
-        V = (np.sign(self.f) * np.sqrt(gradientV1 + gradientV2 + (R *
-             self.f / 2.) ** 2) - R * np.abs(self.f) / 2.)
-
-        vMax = np.abs(V).max()
-
-        d2Vm = self.secondDerivative()
-        aa = (d2Vm / 2. - (-vMax / rMax) / rMax) / rMax
-        bb = (d2Vm - 6 * aa * rMax) / 2.
-        cc = -3 * aa * rMax ** 2 - 2 * bb * rMax
-
-        # Replace all values within rMax of the storm centre with the
-        # cubic profile to eliminate barotropic instability
-
-        if self.dP >= 1500.:
-            icore = np.where(R <= rMax)
-            V[icore] = (np.sign(self.f) * R[icore] * (R[icore] *
-                        (R[icore] * aa + bb) + cc))
-
-        return V
+        a, b, c = self._core_coefficients()
+        core = np.sign(self.f) * R * (R * (R * a + b) + c)
+        return np.where(R <= self.rMax, core, speed)
 
     def vorticity(self, R):
-        """
-        Calculate the vorticity associated with the (gradient level)
-        vortex.
-
-        :param R: :class:`numpy.ndarray` of distance of grid from
-                  the TC centre.
-
-        :returns: Array of gradient level (relative) vorticity.
-        :rtype: :class:`numpy.ndarray`
-
-        """
-
-        # Scale dp2 if dP is less than 1500 Pa:
+        """Signed V/R + dV/dR in inverse seconds, using the core at rMax."""
+        r = np.where(R == 0, self.rMax, R)
+        s, mu, nu, g1, g2 = self._gradient(r)
+        # For g = C * mu * exp(-mu), r * dg/dr = beta * (mu - 1) * g.
+        # Differentiate the squared Coriolis term inside the root as well.
+        radial = (self.beta1 * (mu - 1) * g1 + self.beta2 * (nu - 1) * g2
+                  + 2 * (r * self.f / 2.) ** 2)
+        z = np.sign(self.f) * (s + radial / (2 * s)) / r - abs(self.f)
         if self.dP < 1500.:
-            dp2 = (self.dP / 1500.) * (800. + (self.dP - 800.) / 2000.)
-        else:
-            dp2 = 800. + (self.dP - 800.) / 2000.
+            return np.where(R == 0, self.f - abs(self.f), z)
 
-        dp1 = self.dP - dp2
-
-        chi = self.beta1 * dp1 / self.rho
-        psi = self.beta2 * dp2 / self.rho
-
-        delta = (self.rMax / R) ** self.beta1
-        gamma = (self.rMax2 / R) ** self.beta2
-        edelta = np.exp(-delta)
-        egamma = np.exp(-gamma)
-
-        # Derivatives:
-
-        ddelta = (-self.beta1 * (self.rMax ** self.beta1) / (R **
-                  (self.beta1 + 1)))
-        dgamma = (-self.beta2 * (self.rMax2 ** self.beta2) / (R **
-                  (self.beta2 + 1)))
-
-        Z = (np.sign(self.f) * np.sqrt(chi * delta * edelta + psi *
-             gamma * egamma + (self.f * R / 2) ** 2) / R -
-             np.abs(self.f) + (1 / 2) *
-             (chi * ddelta * edelta * (1 - delta) +
-              psi * dgamma * egamma * (1 - gamma) +
-              R * self.f ** 2) /
-             np.sqrt(chi * delta * edelta + psi * gamma *
-                     egamma + (self.f * R / 2) ** 2))
-
-        d2Vm = self.secondDerivative()
-        aa = ((d2Vm / 2.0 - (-1.0 * np.sign(self.f) * self.vMax /
-                             self.rMax) / self.rMax) / self.rMax)
-        bb = (d2Vm - 6.0 * aa * self.rMax) / 2.0
-        cc = -3.0 * aa * self.rMax ** 2.0 - 2.0 * bb * self.rMax
-
-        if self.dP >= 1500.:
-            icore = np.where(R <= self.rMax)
-            Z[icore] = (R[icore] * (R[icore] * 4.0 * aa + 3.0 * bb) +
-                        2.0 * cc)
-
-        return Z
+        a, b, c = self._core_coefficients()
+        core = np.sign(self.f) * (R * (4 * a * R + 3 * b) + 2 * c)
+        return np.where(R <= self.rMax, core, z)
 
 
 class PowellWindProfile(HollandWindProfile):
@@ -825,76 +752,54 @@ class NewHollandWindProfile(WindProfileModel):
 
     """
     Holland et al. 2010.  In this version, the exponent is allowed to
-    vary linearly outside the radius of maximum wind. i.e. rather than
-    take the sqare root, the exponent varies around 0.5.  Currently
-    this version does not have a corresponding vorticity profile set up
-    in windVorticity, so it cannot be applied in wind field modelling.
+    vary linearly outside the radius of maximum wind. The exponent is
+    0.5 inside the core and is calibrated to 17 m/s at rGale.
 
     :param float lat: Latitude of TC centre.
     :param float lon: Longitude of TC centre.
     :param float eP: environmental pressure (hPa).
     :param float cP: centrral pressure of the TC (hPa).
-    :param float rMax: Radius to maximum wind (km).
-    :param float rGale: Radius of gale force winds (default=150 km).
+    :param float rMax: Radius to maximum wind (m).
+    :param float rGale: Radius of gale force winds (m, default 150 km).
 
     """
 
-    def __init__(self, lat, lon, eP, cP, rMax, rGale=150.):
+    def __init__(self, lat, lon, eP, cP, rMax, rGale=150000.):
         WindProfileModel.__init__(self, lat, lon, eP, cP, rMax,
                                   windSpeedModel=HollandWindSpeed)
         self.rGale = rGale
 
+    @property
+    def beta(self):
+        """Shape parameter used by both the profile and HollandWindSpeed."""
+        dp = self.dP / 100.
+        return -0.000044 * dp ** 2 + 0.01 * dp - 0.014 * abs(self.lat) + 1.
+
+    def _wind_terms(self, R):
+        """Evaluate V = sign(f) * A**x and the terms for its derivative."""
+        beta = self.beta
+        scale = beta * self.dP / self.rho
+        gale = (self.rMax / self.rGale) ** beta
+        xn = np.log(17.) / (np.log(scale * gale) - gale)
+        slope = (xn - 0.5) / (self.rGale - self.rMax)
+        dx = np.where(R > self.rMax, slope, 0.)
+        x = 0.5 + (R - self.rMax) * dx
+        r = np.where(R == 0, self.rMax, R)
+        delta = (self.rMax / r) ** beta
+        # Keep log(A) finite even when exp(-delta) underflows near the eye.
+        log_a = np.log(scale * delta) - delta
+        v = np.sign(self.f) * np.exp(x * log_a)
+        return np.where(R == 0, 0., v), r, delta, log_a, x, dx
+
     def velocity(self, R):
-        """
-        In this incarnation, we are assuming the pressure rate of
-        change and forward velocity is zero, so there is no
-        requirement for a first-pass guess at `x`.
-
-        Calculate velocity as a function of radial distance.
-        Represents the velocity of teh gradient level vortex.
-
-        :param R: :class:`numpy.ndarray` of distance of grid from
-                  the TC centre.
-
-        :returns: Array of gradient level wind speed.
-        :rtype: :class:`numpy.ndarray`
-
-        """
-
-        Bs = (-0.000044 * (self.dP / 100.) ** 2. + 0.01 * (self.dP /
-              100.) - 0.014 * np.abs(self.lat) + 1.0)
-
-        deltag = np.power(self.rMax / self.rGale, Bs)
-        edeltag = np.exp(-1. * deltag)
-        rgterm = Bs * self.dP * deltag * edeltag / self.rho
-        xn = np.log(17.) / np.log(rgterm)
-        xx = 0.5 * np.ones(R.shape)
-
-        i = np.where(R > self.rMax)
-        xx[i] = (0.5 + (R[i] - self.rMax) * (xn - 0.5) / (self.rGale -
-                 self.rMax))
-
-        delta = (self.rMax / R) ** Bs
-        edelta = np.exp(-delta)
-
-        V = (np.sign(self.f) * np.power((self.dP * Bs / self.rho) *
-             delta * edelta, xx))
-
-        return V
+        """Signed gradient wind (m/s) at radii R in metres."""
+        return self._wind_terms(R)[0]
 
     def vorticity(self, R):
-        """
-        Calculate the vorticity associated with the (gradient level)
-        vortex.
-
-        :param R: :class:`numpy.ndarray` of distance of grid from
-                  the TC centre.
-
-        :returns: Array of gradient level (relative) vorticity.
-        :rtype: :class:`numpy.ndarray`
-
-        """
-        raise NotImplementedError
+        """Signed V/R + dV/dR, including the varying outer exponent."""
+        v, r, delta, log_a, x, dx = self._wind_terms(R)
+        # d(log |V|)/dr = x' log(A) + x beta (delta - 1) / r.
+        return v * ((1 + x * self.beta * (delta - 1)) / r + dx * log_a)
 
 
 class WindFieldModel(object):
